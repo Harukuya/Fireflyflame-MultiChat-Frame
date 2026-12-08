@@ -64,7 +64,7 @@ check("挑要紧的简单回几句就好" in wording["tired"] and "自然地聊"
       and "结束这段群聊；仅这一句不用回" in wording["group no_reply"] and "挑你想回的回" in wording["group"]
       and "认真回应对方正在说的事" in wording["default voice"], "replacement wording in place")
 check([w["label"] for w in wy.WAYS] == ["照常回复", "追问", "分享", "索取", "逗他", "收着", "岔开"]
-      and wy.GROUP_WAYS[3]["desc"] == "接个梗、开个玩笑，或者适度模仿熟悉人物的语气", "way options unchanged apart from wording")
+      and wy.GROUP_WAYS[3]["desc"] == "玩个梗、开个玩笑，或者适度模仿熟悉人物的语气", "way options unchanged apart from wording (v0.2.50 玩个梗)")
 check("想做的事" in persona.build_system_prompt(channel="tools"), "tool protocol")
 check("第一次交流" in persona.build_first_contact_context(), "first contact no invented relation")
 check(not schedule.state_at(stamp(7, 59)).online, "before online")

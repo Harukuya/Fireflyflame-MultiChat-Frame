@@ -150,7 +150,8 @@ class ActivityFlowTest(unittest.IsolatedAsyncioTestCase):
         e.history.append(m)
         await e._catchup_now()
         self.assert_current(query=False)
-        self.assertEqual([x["name"] for x in self.request()["tools"]], ["no_reply"])
+        # 补看也给「发表情」；回想照旧不给
+        self.assertEqual([x["name"] for x in self.request()["tools"] if x["name"] != "send_sticker"], ["no_reply"])
 
     async def test_11_proactive_has_current_without_advertising_recall(self):
         e = self.engine()
@@ -176,7 +177,8 @@ class ActivityFlowTest(unittest.IsolatedAsyncioTestCase):
         e.history.append(m)
         await e._farewell_reply()
         self.assert_current(query=False)
-        self.assertEqual(self.request()["tools"], [])
+        # 收尾只多了「发表情」，回想／想一想等照旧不给
+        self.assertEqual([x["name"] for x in (self.request()["tools"] or []) if x["name"] != "send_sticker"], [])
         self.assertTrue(m.get("answered"))
 
     async def test_14_private_schedule_recall_bypasses_memory_and_knowledge(self):

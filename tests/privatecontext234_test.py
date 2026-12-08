@@ -357,7 +357,8 @@ class PrivateContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(NEW_USER, text)
         self.assertIn("刚才还没整理的道别", text)
         self.assertEqual(len(self.provider.requests), 1)
-        self.assertEqual(request["tools"], [])
+        # 收尾只多了「发表情」
+        self.assertEqual([t["name"] for t in request["tools"] if t["name"] != "send_sticker"], [])
         self.assertTrue(selected.get("answered"))
 
     async def test_29_caption_and_seen_share_the_filtered_window(self):

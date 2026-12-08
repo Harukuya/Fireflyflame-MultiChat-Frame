@@ -34,7 +34,7 @@ def followup_system(identity: str, relationship: str = "", *, now: int | None = 
         "只写一条聊天消息，一两句话即可；话不多，但每句说完整。不要展开新话题、反问、索取、留新约定，"
         "不要许诺会马上回来，也不用提到规则、模型或剩余次数。\n"
         "【下面的对话】\n"
-        "**标为「这次要接的话」的才是本次要回复的；前文只帮助衔接，不是风格范例。**\n"
+        "**标为「这次要回的话」的才是本次要回复的；前文只帮助衔接，不是风格范例。**\n"
         "只依据这里看得到的内容；图片只有已有的转述，没有描述的图不要猜。"
         "只输出要发出去的话，不输出分析、角色前缀或动作描写。",
     ] if s)
@@ -57,7 +57,7 @@ def followup_turns(previous: list[dict], selected: list[dict], *, group: bool = 
             if m["role"] == "her":
                 turns.append({"role": "assistant", "content": stamp + text})
             else:
-                label = "【这次要接的话】" if fresh else "【已读前文】"
+                label = "【这次要回的话】" if fresh else "【已读前文】"
                 who = f"{m.get('name') or '群友'}：" if group else ""
                 turns.append({"role": "user", "content": stamp + label + who + (text or "［空消息］")})
     if turns and turns[0]["role"] == "assistant":

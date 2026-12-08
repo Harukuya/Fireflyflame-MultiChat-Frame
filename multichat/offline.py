@@ -47,12 +47,15 @@ def text(options: dict, state_kind: str, trailblazer: bool = False) -> str:
     return str(value) if value is not None else ""
 
 
-async def short_reply(llm, system: str, turns: list[dict], *, valid, count, note, track) -> str | None:
-    """一次有截止时间的短通知请求；不带工具，取消直接向上抛，不偷偷转成固定回复。"""
+async def short_reply(llm, system: str, turns: list[dict], *, valid, count, note, track,
+                      tools: list[dict] | None = None, on_sticker=None) -> str | None:
+    """一次有截止时间的短通知请求；取消直接向上抛，不偷偷转成固定回复。
+    tools 只放「发表情」；她选了表情就交给 on_sticker(类别)，返回的仍只是那句话。"""
     if not valid() or llm.provider() is None:
         return None
     count("模型调用")
-    task = asyncio.create_task(llm.chat_with_retry(system, turns, request_valid=valid))
+    extra = {"tools": tools} if tools else {}  # 没有表情工具时请求和以前一模一样
+    task = asyncio.create_task(llm.chat_with_retry(system, turns, request_valid=valid, **extra))
     track(task)
     try:
         result = await asyncio.wait_for(task, REQUEST_TIMEOUT_S)
@@ -63,8 +66,14 @@ async def short_reply(llm, system: str, turns: list[dict], *, valid, count, note
     if not valid():
         return None
     parts = to_messages(result.text) if result.ok else []
+    sticker = next((c["input"].get("emotion") for c in (getattr(result, "calls", None) or [])
+                    if c.get("name") == "send_sticker"), None) if result.ok and tools else None
+    if sticker and on_sticker is not None:
+        on_sticker(sticker)
     if parts:
         return parts[0]
+    if sticker:
+        return None  # 只选了表情没写字：配固定状态通知发，不算失败
     count("模型失败")
     note("出错", f"离线短应答：{error_diagnostic(result)}；用固定状态通知", "warn")
     return None

@@ -92,7 +92,7 @@ def build_system_prompt(mood: str | None = None, channel: str = "plain", identit
 def build_return_context(away_minutes: float, activity: str) -> str:
     m = js_round(away_minutes)
     how_long = (f"大约 {m} 分钟前" if m < 90 else f"大约 {js_round(m / 60)} 小时前" if m < 60 * 24 else "一天多以前")
-    how_to_open = ("如果顺口可以带一句你刚才在忙什么，但直接接他的话也完全可以——隔得不久，不用特意交代。"
+    how_to_open = ("如果顺口可以带一句你刚才在忙什么，但直接回他的话也完全可以——隔得不久，不用特意交代。"
                    if m < 40 else "开头先说一句你刚才在哪、在忙什么，然后再回应他说的内容。")
     return "\n".join([
         "【本次回复的额外情况】",
@@ -192,7 +192,7 @@ def build_carry_thought_context(topic: str) -> str:
     return "\n".join([
         "【你心里还挂着的事】",
         f"你上次说完话，本来还想说：{topic}",
-        "→ 想顺带说就说；接不上他现在的话、或者不想说了，就算了。",
+        "→ 想顺带说就说；和他现在聊的对不上、或者不想说了，就算了。",
     ])
 
 
@@ -294,7 +294,7 @@ def build_recollection_context(lines: list[str]) -> str | None:
     if not lines:
         return None
     return "\n".join(["【你想起来的事】", _RECOLLECTION_SOURCE, _REMEMBERED_WORDS,
-                      *[f"· {l}" for l in lines], "→ 是你自己想起来的，接得上就提，接不上就不提。"])
+                      *[f"· {l}" for l in lines], "→ 是你自己想起来的，和现在聊的对得上就提，对不上就不提。"])
 
 
 def build_first_contact_context() -> str:

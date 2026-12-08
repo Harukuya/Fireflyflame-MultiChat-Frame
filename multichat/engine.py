@@ -27,6 +27,7 @@ import re
 from contextlib import asynccontextmanager
 
 from . import activity, farewell, identity, offline, persona, winext
+from . import stickers as sticker_rules
 from .caption import image_note
 from .quotes import normalize_quote, render_quote, resolve_quote
 from .energy import (
@@ -270,11 +271,14 @@ class Engine:
                 ])
                 self._count("模型调用")
                 recent_memory, _ = self.memory.recent_private_context(now_ms())
+                sticker_tools, sticker_note = self._sticker_offer(self._use_tools())  # 收尾也能配表情
                 followup_system = "\n\n".join(x for x in [
-                    farewell.followup_system(identity, relationship, now=now_ms(), state_fn=state_at), recent_memory] if x)
+                    farewell.followup_system(identity, relationship, now=now_ms(), state_fn=state_at), recent_memory,
+                    sticker_note] if x)
                 self.req_task = asyncio.create_task(asyncio.wait_for(
                     self.llm.chat(followup_system,
-                                  farewell.followup_turns(previous, selected_msgs)),
+                                  farewell.followup_turns(previous, selected_msgs),
+                                  **({"tools": sticker_tools} if sticker_tools else {})),
                     timeout=farewell.FOLLOWUP_TIMEOUT_S))
                 try:
                     result = await self.req_task
@@ -298,12 +302,15 @@ class Engine:
                     self._note("道别", f"收尾没有生成可用的话：{error_diagnostic(result)}；这条不自动重试", "warn")
                     return
                 text = farewell.followup_text(result.text)
-                if (not text or self.closed or not state_at(now_ms()).online
+                sticker = next((c["input"].get("emotion") for c in (getattr(result, "calls", None) or [])
+                                if c.get("name") == "send_sticker"), None) if sticker_tools else None
+                if ((not text and not sticker) or self.closed or not state_at(now_ms()).online
                         or self._leaving() is not state or state.get("used")):
                     return
                 self._recent_complete = True
                 self._recent_guard = lambda: not self.closed and state_at(now_ms()).online and self._leaving() is state
-                sent = await self.say([text], guard=lambda: not self.closed and selected in self.history
+                sent = await self.say([text] if text else [], sticker=sticker,
+                                      guard=lambda: not self.closed and selected in self.history
                                       and state_at(now_ms()).online and self._leaving() is state and not state.get("used"))
                 if self.recall_cut:
                     self._drop_round()
@@ -425,10 +432,14 @@ class Engine:
                                 and all(m in self.history and m.get("undelivered") and not m.get("recalled") for m in targets))
 
                     text = None
+                    picked: list[str] = []  # 离线短应答也能配一张表情
                     if self.peer is None and valid():
+                        sticker_tools, sticker_note = self._sticker_offer(self._use_tools())
                         system = winext.offline_ack_prompt(now, state_kind,
                             mood_instruction(settle(self.store.mood, now)["value"]), state_fn=state_at,
                             cognition=self.intimacy.trailblazer_note() if self.intimacy else "")
+                        if sticker_note:
+                            system = f"{system}\n\n{sticker_note}"
                         turns = [{"role": "user", "content": "\n".join(
                             render_quote(m) + (m.get("text") or "") + image_note(m.get("attachment")) for m in targets)
                             or "【通知触发】对方发来一条空消息；仅作离线短通知，不猜测消息内容。"}]
@@ -439,7 +450,8 @@ class Engine:
 
                         try:
                             text = await offline.short_reply(self.llm, system, turns, valid=valid,
-                                                            count=self._count, note=self._note, track=track_notice)
+                                                            count=self._count, note=self._note, track=track_notice,
+                                                            tools=sticker_tools, on_sticker=picked.append)
                         except asyncio.CancelledError:
                             if self._parent_cancelled():
                                 raise
@@ -457,18 +469,38 @@ class Engine:
                         self._note("出错", f"离线状态通知没发出去：{type(exc).__name__}", "warn")
                         continue
                     if sent:
+                        sticker = await self._offline_sticker(picked[0] if picked else None, valid)
                         self.store.extra["offlineNotice"] = key
                         if self.peer is None:
                             self.store.extra["offlineNoticeText"] = {"text": text, "ts": now_ms(), "segment": key}
                         self.store.save_state()
                         self._count("自动回复")
-                        self._note("自动回复", text)
+                        self._note("自动回复", text + (f"［表情：{sticker}］" if sticker else ""))
                     else:
                         self._note("出错", "离线状态通知没发出去，下次收到新消息再试", "warn")
         finally:
             self._offline_notice_task = None
             self._start_offline_notice()
 
+
+    async def _offline_sticker(self, label: str | None, valid) -> str | None:
+        """离线短应答那句发出去以后，再发她选的表情；和那句一样不进聊天记录、不算回话。"""
+        if not label or not self.stickers or not valid():
+            return None
+        path = self.stickers.pick(label)
+        if not path:
+            return None
+        await asyncio.sleep(0.6 + random.random() * 0.8)
+        if not valid():
+            return None
+        try:
+            ok = await self.sender.send_image(path)
+        except Exception as exc:
+            self._note("出错", f"离线短应答的表情没发出去：{type(exc).__name__}", "warn")
+            return None
+        if ok:
+            self._count("表情")
+        return label if ok else None
 
     async def on_recall(self, qid: str) -> None:
         """他撤回了一条：本轮目标直接打断；已经稳定读过的保留同步记录，没读完的拿掉。
@@ -738,7 +770,7 @@ class Engine:
             # 避免 normalize_turns 因必须 user 起头而丢掉这些真实回复。
             who = self.peer["name"] if self.peer else winext.TRAILBLAZER_NAME
             out.insert(0, {"role": "user", "content":
-                f"【未整理的私聊前文】下面从你之前的回复接起；这条前文标记不是{who}新发的消息。"})
+                f"【未整理的私聊前文】下面从你之前的回复开始；这条前文标记不是{who}新发的消息。"})
         elif background and not out:
             # 原话已全部整理（或只剩她的回复）时，承接本轮后台动作，不能让标准化丢成空请求。
             # 这是明确的程序上下文，不冒充对方来话，不写入历史，也不是失败后的降级重试。
@@ -818,6 +850,13 @@ class Engine:
     def _use_tools(self) -> bool:
         return self.llm.supports("tool_use")
 
+    def _sticker_offer(self, use_tools: bool) -> tuple[list[dict], str | None]:
+        """有图、能用工具就给「发表情」（补看、念头、主动、道别、收尾、离线短应答也给）；
+        她连着几轮没发表情，再附一句提醒。发不发仍由她决定。"""
+        if not (use_tools and self.stickers and self.stickers.can_send()):
+            return [], None
+        return [self.stickers.tool()], sticker_rules.reminder(self.history)
+
     def _base(self, channel: str = "plain", mood: bool = True, *, energy_note: str | None = None,
               identity_tools: bool | None = None) -> str:
         """基础提示词：所有私聊带她自己的情绪；群友另换身份、带独立的人际认知。"""
@@ -852,7 +891,7 @@ class Engine:
                            activity.current_context(now, state_fn=state_at, allow_query=allow_schedule),
                            activity.messages_query(schedule_msgs, now, state_fn=state_at) if schedule_msgs else None,
                            identity.messages_query(schedule_msgs, private=self.peer is None) if schedule_msgs else None,
-                           offline.notice_context(self.store, now), winext.opener_note(her_texts)] if x]
+                           offline.notice_context(self.store, now), winext.opener_note(her_texts), winext.jie_note(winext.last_round(working))] if x]
 
     async def _recall_all(self, about: str, history: list[dict]) -> str:
         """「回想」工具：你们之间的记忆和以前的事一起找"""
@@ -963,8 +1002,8 @@ class Engine:
             streak = asking_streak(store, now)
             streak_note = persona.build_asking_streak_context(streak) if streak >= ASKING_STREAK else None
             tools = tools_for(True, tiers, think=True, ways=ways) if use_tools else []
-            if use_tools and self.stickers and self.stickers.can_send():
-                tools.append(self.stickers.tool())
+            sticker_tools, sticker_note = self._sticker_offer(use_tools)
+            tools.extend(sticker_tools)
             if use_tools:
                 tools.append(winext.no_reply_tool(self._may_decline()))
 
@@ -988,6 +1027,7 @@ class Engine:
                 style_note, voice_note, memory_note, recollection, past_note, people_note, first_note,
                 streak_note, carry_note, gap, self._recent_note(said),
                 *self._tail(now, allow_schedule=use_tools, schedule_msgs=self._pending() if not use_tools else ()),
+                sticker_note,
             ] if x)
             full = f"{system}\n\n{extra}" if extra else system
             # 开口前再看一眼（和下面拼请求之间不再让出）：准备的这阵子他又说了、撤回了 → 带着现在的记录重来；她下线了 → 躺着等补发
@@ -1215,7 +1255,14 @@ class Engine:
                 if sent == 0 and (self.recall_cut or (guard is not None and not guard())):
                     return 0
                 if await self.sender.send_image(path):
+                    if self._farewell_grace:
+                        try:  # 收尾只发了表情：同样占掉这一次收尾（重复调用无副作用）
+                            farewell.consume(self.store, now_ms(), PEER_DELTA if self.peer else None)
+                        except OSError:
+                            self._note("出错", "收尾已送出，状态暂未写盘；当前会话仍保持封口", "warn")
                     m = {**self.store.new_msg("her", ""), "sticker": sticker, "readForSharing": True}
+                    if lead and sent == 0:
+                        m["lead"] = True  # 主动开口只发了表情：这张就是开口那条
                     m["readForSharingSnapshot"] = self._recent_message(m)
                     self.history.append(m)
                     self._recent_sent = True
@@ -1321,12 +1368,14 @@ class Engine:
             said = " ".join(m["text"] for m in backlog)
             recollection = await self.memory.associate(said, history, now, private=True)
             past_note = await self.knowledge.lookup(said, now) if self.knowledge else None
-            reply_tools = [winext.no_reply_tool(self._may_decline())] if self._use_tools() else None
+            sticker_tools, sticker_note = self._sticker_offer(self._use_tools())  # 补看也能配表情
+            reply_tools = [winext.no_reply_tool(self._may_decline()), *sticker_tools] if self._use_tools() else None
             no_reply_note = ("【这轮是否开口】\n上面的补发开场和说话安排只在你决定回复时适用。"
                              "这批留言如果已经无需回应，可以用 no_reply 自然停下，不必为了交代刚上线而另发一句。") if reply_tools else None
             system = "\n\n".join(x for x in [self._base("tools" if reply_tools else "plain", identity_tools=False), self._who(),
                                              self.memory.facts_note(), recollection, self._recent_note(said),
-                                             past_note, *self._tail(now, schedule_msgs=backlog), note, no_reply_note] if x)
+                                             past_note, *self._tail(now, schedule_msgs=backlog), note, sticker_note,
+                                             no_reply_note] if x)
             # 准备的这阵子（查记忆）：他又说了、撤回了 → 这次作废，马上带着现在的留言重来；她下线了就留着，上线再补（这边新加的）
             # （一直在变、重来超过 PREP_BUDGET_MS：先按现在的留言补）
             if self.recall_cut:  # 他撤回了要补的留言：这次补发打断，这几条不再补
@@ -1406,13 +1455,15 @@ class Engine:
             parts = to_messages(result.text) if result.ok else []
             if parts and self.options().get("split_sentences"):
                 parts = split_sentences(parts)
-            if not parts:
+            sticker = next((c["input"].get("emotion") for c in result.calls if c["name"] == "send_sticker"),
+                           None) if result.ok and sticker_tools else None
+            if not parts and not sticker:
                 delivered()  # 她看了，没说话
                 return
             self._note("补发", f"她上线看到了 {len(backlog)} 条留言")
             self.catchup_saying = True
             try:
-                said_ok = await self.say(parts)
+                said_ok = await self.say(parts, sticker=sticker)
             finally:
                 self.catchup_saying = False
             if not said_ok and self.recall_cut:  # 发第一条之前他把要补的留言撤回了：打断，这几条不再补
@@ -1472,8 +1523,10 @@ class Engine:
             if not await self._prepare_background(rev0):
                 self.farewell_said = False
                 return True
-            system = "\n\n".join(x for x in [self._base(), self._who(), self.memory.facts_note(), self._recent_note(last["text"]), *self._tail(now),
-                                             persona.build_standalone_farewell_context(minutes_left)] if x)
+            sticker_tools, sticker_note = self._sticker_offer(self._use_tools())  # 道别也能配表情
+            base = self._base("tools", identity_tools=False) if sticker_tools else self._base()
+            system = "\n\n".join(x for x in [base, self._who(), self.memory.facts_note(), self._recent_note(last["text"]), *self._tail(now),
+                                             persona.build_standalone_farewell_context(minutes_left), sticker_note] if x)
             self._count("模型调用")
             turns = self.build_turns(self.history, background=True)
             self._mark_seen()
@@ -1482,7 +1535,7 @@ class Engine:
                 return not self.closed and self.rev == rev0 and state_at(now_ms()).online and not self._leaving()
 
             r = await self.llm.chat_with_retry(
-                system, turns, request_valid=still_current)
+                system, turns, request_valid=still_current, **({"tools": sticker_tools} if sticker_tools else {}))
             if not still_current():
                 self.farewell_said = False  # 让新来的那轮顺带道别；不发送已过时的独立道别。
                 return True
@@ -1493,10 +1546,12 @@ class Engine:
             self._recent_complete = True
             self._recent_guard = still_current
             parts = to_messages(r.text)
-            if parts:
+            sticker = next((c["input"].get("emotion") for c in (r.calls or []) if c["name"] == "send_sticker"),
+                           None) if sticker_tools else None
+            if parts or sticker:
                 self._note("道别", "她要下线了，说一声")
                 self._farewell_edge = until
-                sent = await self.say(parts, lead=True, guard=still_current)
+                sent = await self.say(parts, lead=True, guard=still_current, sticker=sticker)
                 if not sent and not still_current():
                     self.farewell_said = False
         return True
@@ -1527,9 +1582,10 @@ class Engine:
                 ago=ago_text(now - t["createdAt"]), activity=describe_activity(her),
                 minutes_left=(until - now) / MIN if until else None,
             )
+            sticker_tools, sticker_note = self._sticker_offer(True)  # 念头到点也能配表情（这里本来就要工具）
             system = "\n\n".join(x for x in [self._base("tools", identity_tools=False), self._who(), self.memory.facts_note(), self._recent_note(t["topic"]),
-                                             *self._tail(now), note] if x)
-            tools = tools_for(False, [], recheck_can_wait=not t["waited"])
+                                             *self._tail(now), note, sticker_note] if x)
+            tools = [*tools_for(False, [], recheck_can_wait=not t["waited"]), *sticker_tools]
             self._count("模型调用")
             turns = self.build_turns(self.history, background=True)
             self._mark_seen()
@@ -1543,7 +1599,7 @@ class Engine:
                 return still_current() and bool(cur and cur["id"] == t["id"])
 
             r = await self.llm.chat_with_tools(
-                system, turns, tools, result_for, ends_turn=ends_turn,
+                system, turns, tools, result_for, ends_turn=lambda c: ends_turn(c) or c["name"] == "send_sticker",
                 request_valid=still_waiting)
             # 她掂量的时候又有变化：念头留给当前会话处理，不发送过时的回复，也不当作她主动放下。
             if not still_waiting():
@@ -1558,6 +1614,7 @@ class Engine:
             self._recent_guard = still_current
             outcome = "drop"
             texts: list[str] = []
+            sticker = None
             intent = intent_from_calls(r.calls)
             if intent.get("letGo"):
                 outcome = "drop"
@@ -1565,7 +1622,9 @@ class Engine:
                 outcome = "wait"
             else:
                 texts = to_messages(r.text)
-                outcome = "say" if texts else "drop"
+                sticker = next((c["input"].get("emotion") for c in r.calls if c["name"] == "send_sticker"),
+                               None) if sticker_tools else None
+                outcome = "say" if texts or sticker else "drop"
             if outcome == "wait":
                 self.store.thought = postpone(t, now_ms())
                 self._note("念头", "她想了想，再等等")
@@ -1579,7 +1638,7 @@ class Engine:
             self.store.save_state()
             mark = len(self.history)
             try:
-                await self.say(texts, lead=True, guard=still_current)
+                await self.say(texts, lead=True, guard=still_current, sticker=sticker)
             finally:
                 if any(m["role"] == "her" and not m.get("system") for m in self.history[mark:]):
                     self.store.thought_ledger = note_delivered(self.store.thought_ledger, t["tier"], now_ms())
@@ -1638,8 +1697,9 @@ class Engine:
             was_neglect = hours >= NEGLECT_HOURS
             note = persona.build_proactive_context(describe_activity(her), her.activity == "night", hours, was_neglect)
             use_tools = self._use_tools()
+            sticker_tools, sticker_note = self._sticker_offer(use_tools)  # 主动找他也能配表情
             system = "\n\n".join(x for x in [self._base("tools" if use_tools else "plain", identity_tools=False), self._who(), self.memory.facts_note(), self._recent_note(""),
-                                             *self._tail(now), note] if x)
+                                             *self._tail(now), note, sticker_note] if x)
 
             def last_user_id():
                 return next((m["id"] for m in reversed(self.history) if not m.get("system") and m["role"] == "user"), None)
@@ -1655,7 +1715,8 @@ class Engine:
             self._mark_seen()
             self._count("模型调用")
             if use_tools:
-                r = await self.llm.chat_with_tools(system, turns, [LET_GO], lambda c, last: "好。", ends_turn=ends_turn,
+                r = await self.llm.chat_with_tools(system, turns, [LET_GO, *sticker_tools], lambda c, last: "好。",
+                                                   ends_turn=lambda c: ends_turn(c) or c["name"] == "send_sticker",
                                                    request_valid=still_quiet)
             else:
                 r = await self.llm.chat_with_retry(system, turns, request_valid=still_quiet)
@@ -1669,7 +1730,8 @@ class Engine:
             self._recent_guard = still_quiet
             let_go = any(c["name"] == "let_go" for c in r.calls)
             parts = [] if let_go else to_messages(r.text)
-            if not let_go and not parts:
+            sticker = None if let_go else next((c["input"].get("emotion") for c in r.calls if c["name"] == "send_sticker"), None)
+            if not let_go and not parts and not sticker:
                 return True
             if let_go:
                 c = self._today_count(now)
@@ -1680,7 +1742,7 @@ class Engine:
             mark = len(self.history)
             self._proactive_sending = {m["id"] for m in self.history if m["role"] == "user"}
             try:
-                await self.say(parts, lead=True, guard=still_quiet)
+                await self.say(parts, lead=True, guard=still_quiet, sticker=sticker)
             finally:
                 self._proactive_sending = None
                 if any(m["role"] == "her" and not m.get("system") for m in self.history[mark:]):

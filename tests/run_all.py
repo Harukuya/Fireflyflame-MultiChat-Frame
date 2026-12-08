@@ -34,7 +34,8 @@ def main():
              "no_reply233_test.py", "no_reply_state233_test.py", "timeclean234_test.py", "privatecontext234_test.py",
              "window235_test.py", "farewell235_test.py", "activity236_test.py", "activityflow236_test.py",
              "offline_model236_test.py", "look237_test.py", "mission238_test.py",
-             "quote239_test.py", "quote_port239_test.py", "quote_excerpt239_test.py", "model_directory240_test.py", "identity240_test.py", "route_scope240_test.py")]
+             "quote239_test.py", "quote_port239_test.py", "quote_excerpt239_test.py", "model_directory240_test.py", "identity240_test.py", "route_scope240_test.py",
+             "stickerscope249_test.py", "jie250_test.py")]
     jobs += [(name, [node, str(TESTS / name), str(ROOT)]) for name in ("frontend_test.cjs", "bridge_test.cjs", "no_reply_dashboard_test.cjs", "local_bridge_test.cjs", "model_routes240_dashboard_test.cjs", "universe_frontend_test.cjs")]
     total, started = 0, time.monotonic()
     for name, command in jobs:

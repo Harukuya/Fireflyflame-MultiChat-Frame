@@ -315,6 +315,8 @@ def result_for(call: dict, last: bool = False) -> str:
         return "记下了。"
     if name in ("wait_more", "let_go"):
         return "好。"
+    if name == "send_sticker":
+        return "表情发出去了。"
     return "没有这个动作。"
 
 

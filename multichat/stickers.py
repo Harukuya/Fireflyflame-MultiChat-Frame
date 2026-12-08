@@ -3,6 +3,7 @@
 
 ⭐ 和原版一样，她要做的事走工具，不写进消息（不用 {memes:高兴} 那种占位符）。
 ⭐ 只列有图的类别；一轮最多一张，是否发送由她决定，不限制间隔或连续轮次。
+⭐ 工具说明写明平时可以多用；她连着 REMIND_ROUNDS 轮没发表情，再提醒一句（reminder）。
 图放在 plugin_data/<插件>/stickers/<类别>/ 下：旧英文目录保留中文映射，新增目录名直接作为类别。
 第一次运行从插件自带的拷过去，之后往那里加图不会被更新覆盖。
 """
@@ -19,6 +20,32 @@ EMOTIONS = {
     "sad": "难过", "shame": "害羞", "bye": "再见", "surprise": "惊讶", "taunt": "嘲讽",
 }
 EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+REMIND_ROUNDS = 3  # 她连着这么多轮说话都没配表情，就提醒一句
+TOOL_DESCRIPTION = ("发一张你的表情包。平时聊天可以多用：打招呼、道别、开心、害羞、无奈、被逗笑、"
+                    "不知道说什么好的时候，都可以配一张；也可以只发表情、不说话。想发就发，不用犹豫。")
+REMINDER = "【表情包】你已经连着好几轮没发表情包了。这轮如果合适，可以顺手配一张，或者只发一张表情。"
+
+
+def rounds_since_sticker(history: list[dict] | None) -> int:
+    """她最近连着几轮说话没配表情（一轮 = 她连着发的几条；系统消息不算）。"""
+    rounds, in_her = 0, False
+    for m in reversed(history or []):
+        if not isinstance(m, dict) or m.get("system"):
+            continue
+        if m.get("role") == "her":
+            if m.get("sticker"):
+                return rounds - 1 if in_her else rounds  # 这轮配了表情：它不算「没发」
+            if not in_her:
+                rounds += 1
+                in_her = True
+        else:
+            in_her = False
+    return rounds
+
+
+def reminder(history: list[dict] | None, every: int = REMIND_ROUNDS) -> str | None:
+    """连着 every 轮没发表情 → 给她一句提醒；发不发仍由她决定。"""
+    return REMINDER if rounds_since_sticker(history) >= every else None
 
 
 class Stickers:
@@ -88,7 +115,7 @@ class Stickers:
         labels = self.available()
         return {
             "name": "send_sticker",
-            "description": "发一张你的表情包。你可以根据聊天和自己的心情决定要不要发，想发就发。可以配着文字发，也可以只发表情。",
+            "description": TOOL_DESCRIPTION,
             "input_schema": {
                 "type": "object",
                 "properties": {"emotion": {"type": "string", "enum": labels, "description": "选哪一类表情"}},

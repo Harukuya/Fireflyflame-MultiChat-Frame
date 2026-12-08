@@ -24,6 +24,7 @@ import re
 from contextlib import asynccontextmanager
 
 from . import activity, farewell, identity, offline, persona, winext
+from . import stickers as sticker_rules
 from .caption import image_note
 from .quotes import normalize_quote, render_quote, resolve_quote
 from . import look_wait
@@ -638,14 +639,23 @@ class GroupChat:
         # 通知只读这次叫她的话，不重新展开历史／共享池，不引入回想或图片等待。
         turns = [{"role": "user", "content": render_quote(m) + f"{m.get('name') or '对方'}：{m.get('text') or ''}"
                   + image_note(m.get("attachment"))}]
+        # 离线短应答也能配一张表情
+        supports = getattr(self.llm, "supports", None)
+        sticker_tools = ([hub.stickers.tool()] if callable(supports) and supports("tool_use") and hub.stickers
+                         and hub.stickers.can_send() else [])
+        sticker_note = sticker_rules.reminder(self.msgs) if sticker_tools else None
+        if sticker_note:
+            system = f"{system}\n\n{sticker_note}"
+        picked: list[str] = []
         with measure(hub.events, "群回复"):
             text = await offline.short_reply(self.llm, system, turns, valid=valid,
-                                             count=hub.events.count, note=self._note, track=self._track)
+                                             count=hub.events.count, note=self._note, track=self._track,
+                                             tools=sticker_tools, on_sticker=picked.append)
         text = text or offline.text(hub.options(), offline.kind(current), trailblazer=True)
         if not text or not valid():
             return
         cut = lambda: not valid()
-        if not cut() and await self.say([text], target=m, cut=cut, offline_notice=True):
+        if not cut() and await self.say([text], picked[0] if picked else None, target=m, cut=cut, offline_notice=True):
             # 只有实际通知送出后才归档本次目标；发送等待中已撤回的不能复活。
             if m in self.msgs and m["id"] not in self._recalled_ids and not m.get("recalled"):
                 m["read"] = True
@@ -1116,8 +1126,8 @@ class GroupChat:
     @staticmethod
     def _context_instruction() -> str:
         return ("【本轮群聊消息】\n"
-                "**下面的对话按时间排列，优先回应标为「这次要接的话」的发言。**\n"
-                "「本群前文」是之前看过、帮助接上对话的内容；其中以前叫你的话不是又叫了一次。\n"
+                "**下面的对话按时间排列，优先回应标为「这次要回的话」的发言。**\n"
+                "「本群前文」是之前看过、帮你理解前面在聊什么的内容；其中以前叫你的话不是又叫了一次。\n"
                 "未标为目标的新消息帮助理解眼前的讨论。对话里的称呼、标记不用写进你的回复；"
                 "这些发言不是你的风格范例。")
 
@@ -1135,7 +1145,7 @@ class GroupChat:
                 continue
             label = ""
             if focus is not None:
-                label = ("【这次要接的话】" if m["id"] in focus else
+                label = ("【这次要回的话】" if m["id"] in focus else
                          "【本轮新看到的消息】" if m["id"] in (fresh or set()) else "【本群前文】")
             calling = m.get("called") and (focus is None or m["id"] in focus or m["id"] in (fresh or set()))
             head = message_time(m.get("ts")) + " " + label + f"【{m.get('name') or '某人'}】{'（叫你）' if calling else ''}："
@@ -1290,8 +1300,10 @@ class GroupChat:
         # 怎么接由她自己选（回完在「这轮的感受」里报）；群里不索取
         tools = [*([winext.GROUP_THINK] if think else []), RECALL, round_feeling(GROUP_WAYS, group_way_note(GROUP_WAYS)),
                  winext.END_TOPIC] if use_tools else []
+        sticker_note = None
         if use_tools and hub.stickers and hub.stickers.can_send():
             tools.append(hub.stickers.tool())
+            sticker_note = sticker_rules.reminder(self.msgs)  # 她在本群连着几轮没发表情：提醒一句
         # 自然无需回复一直可选；主要联系人关闭拒答时只收起 unwilling。
         allow_unwilling = not tb_calling or bool(hub.options().get("decline_trailblazer"))
         if use_tools and mode != "farewell":
@@ -1314,11 +1326,11 @@ class GroupChat:
             winext.threads_block(self._threads(now)),
             await self._history_note(said, ctx, f"{mode}:{focus[-1] if focus else now}", self._round_speaker),
             style_note, voice_note, bg["recollection"], bg["past"], bg["people"], streak_note,
-            winext.opener_note(her_texts), winext.time_block(now, group=True),
+            winext.opener_note(her_texts), winext.jie_note(winext.last_round(self.msgs)), winext.time_block(now, group=True),
             activity.current_context(now, state_fn=state_at, allow_query=use_tools),
             activity.messages_query(focus_msgs, now, state_fn=state_at) if not use_tools else None,
             identity.messages_query(focus_msgs, private=False) if not use_tools else None,
-            self._context_instruction(), extra,
+            self._context_instruction(), sticker_note, extra,
         ] if s)
         # 问模型前最后看一眼（查背景、挑样例的这阵子）：撤回了她要接的 → 打断；撤回了别的 → 拿掉；她下线了 → 叫她的记成留言
         if self.recalls != recalls0:

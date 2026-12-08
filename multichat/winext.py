@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .jsutil import local_dt, format_timestamp
 from . import profile
 from .tools import FACT_CATEGORIES, MEMORY_SELECTION, THREAD_SCHEMA
@@ -117,6 +119,37 @@ def opener_note(her_texts: list[str]) -> str | None:
     return None
 
 
+# ---------------- 「接」：用它讲怎么回应别人，听起来不像平时聊天（v0.2.50） ----------------
+# 用户 2026-12-09 定：不常驻禁令；她上一轮这样说了，下一轮才提醒一次（没出现就什么都不加）。
+JIE = re.compile(r"接住|接得住|接不住|接话|接梗|接茬|接嘴|(?<!信号)接不\S?上|接得上|接上话|怎么接|接什么|没法接|没办法接|接不了|玩笑接"
+                 r"|接(?:你|他|她|我|大家)的(?:话|梗|玩笑)|(?:认真|好好|稳稳)地?接|接了一?句|接一句|接得[又很挺真好快顺]")
+
+
+def last_round(msgs) -> list[str]:
+    """她最近一轮连着说的几条（按时间排；系统标记跳过，空的不算）。"""
+    texts, started = [], False
+    for m in reversed(msgs):
+        if m.get("role") == "her":
+            if m.get("system"):
+                continue
+            started = True
+            if m.get("text"):
+                texts.append(m["text"])
+        elif started:
+            break
+    return texts[::-1]
+
+
+def jie_note(last: list[str]) -> str | None:
+    """她上一轮用「接」讲怎么回应别人 → 这一轮提醒一次换个说法"""
+    for t in last:
+        m = JIE.search(t)
+        if m:
+            return (f"【留意】\n你上一轮说了「{m.group(0)}」，拿「接」来讲怎么回应别人，不太像平时聊天的说法。"
+                    "这次换个说法，想说什么直接说就好。")
+    return None
+
+
 # ---------------- 群聊里的几个工具 ----------------
 
 END_TOPIC = {
@@ -129,7 +162,7 @@ END_TOPIC = {
 GROUP_THINK = {
     "name": "think",
     "description": "".join([
-        "开口之前，先在心里想一想：大家聊的事你很在意、很感兴趣，或者你想认真接、一时拿不准怎么说的时候。",
+        "开口之前，先在心里想一想：大家聊的事你很在意、很感兴趣，或者你想认真回、一时拿不准怎么说的时候。",
         "写下你心里在想什么，只给你自己看，不会发出去。想好了就直接说；还想接着想、或者想回想以前的事，可以再用。",
         "随口闲聊不用想。",
     ]),
@@ -300,7 +333,7 @@ def threads_block(threads: list[str]) -> str | None:
     if not threads:
         return None
     # 与 memory.THREADS_MAX 同步；群回复和看手机判断使用同一块。
-    return "\n".join(["【群里还悬着的事】", *[f"· {t}" for t in threads[-6:]], "→ 聊到了再接，不用特意提。"])
+    return "\n".join(["【群里还悬着的事】", *[f"· {t}" for t in threads[-6:]], "→ 聊到了再说，不用特意提起。"])
 
 
 # ---------------- 整理记忆：群聊、群友私聊 ----------------

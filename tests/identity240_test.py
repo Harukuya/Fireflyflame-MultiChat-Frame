@@ -272,7 +272,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         row = await self.private_message(e, "你的身体好了吗")
         row["undelivered"] = True
         await e._catchup_now()
-        self.assertEqual([t["name"] for t in self.provider.requests[-1]["tools"]], ["no_reply"])
+        # 补看也给「发表情」
+        self.assertEqual([t["name"] for t in self.provider.requests[-1]["tools"] if t["name"] != "send_sticker"], ["no_reply"])
         self.assertNotIn("source=identity", self.provider.requests[-1]["system"])
         self.assertIn("身体资料标记", self.provider.requests[-1]["system"])
 
@@ -292,7 +293,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         e.history.append(e.store.new_msg("her", "上次那件事", ts=F.NOW - 6 * F.HOUR))
         e._should_reach_out = lambda now: True
         await e._maybe_reach_out(F.NOW)
-        self.assertEqual([t["name"] for t in self.provider.requests[-1]["tools"]], ["let_go"])
+        # 主动找他也给「发表情」
+        self.assertEqual([t["name"] for t in self.provider.requests[-1]["tools"] if t["name"] != "send_sticker"], ["let_go"])
         self.assertNotIn("source=identity", self.provider.requests[-1]["system"])
 
 

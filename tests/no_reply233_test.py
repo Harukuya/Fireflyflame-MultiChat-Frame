@@ -303,7 +303,8 @@ class NoReplyTest(unittest.IsolatedAsyncioTestCase):
         before = copy.deepcopy((self.her.energy, self.her.mood))
         self.provider.script = [no_reply(text="不该补发的正文")]
         await e._catchup_now()
-        self.assertEqual([t["name"] for t in self.provider.requests[0]["tools"]], ["no_reply"])
+        # 补看也给「发表情」
+        self.assertEqual([t["name"] for t in self.provider.requests[0]["tools"] if t["name"] != "send_sticker"], ["no_reply"])
         self.assertIn("【这轮是否开口】", self.provider.requests[0]["system"])
         self.assertIn("只在你决定回复时适用", self.provider.requests[0]["system"])
         self.assertTrue(self.provider.requests[0]["system"].endswith("不必为了交代刚上线而另发一句。"))
